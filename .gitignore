@@ -1,3 +1,4 @@
 output/
 report_demo.html
 .DS_Store
+.venv/
