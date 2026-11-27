@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-stockbot.py - a paper-trading experiment: can ML pick tomorrow's top movers?
+prospermind.py - a paper-trading experiment: can ML pick tomorrow's top movers?
 
 Pipeline
   1. Data      daily OHLCV from Yahoo Finance (yfinance) for a stock universe + SPY
@@ -17,9 +17,9 @@ WITHOUT real money and see whether the picks beat the baselines.
 
 Usage
   pip install yfinance lightgbm scikit-learn pandas numpy plotly
-  python stockbot.py                      # default universe, 5 years of data
-  python stockbot.py --tickers my.txt     # one ticker per line
-  python stockbot.py --demo               # synthetic random-walk data (no internet; tests the code)
+  python prospermind.py                      # default universe, 5 years of data
+  python prospermind.py --tickers my.txt     # one ticker per line
+  python prospermind.py --demo               # synthetic random-walk data (no internet; tests the code)
 """
 from __future__ import annotations
 
@@ -252,7 +252,7 @@ def todays_picks(df: pd.DataFrame, top_k: int) -> tuple[pd.DataFrame, pd.Series]
     today = df[df["date"] == last].copy()
     today["prob"] = m.predict_proba(today[FEATURES])[:, 1]
     picks = today.nlargest(top_k, "prob")[["date", "ticker", "close", "prob", "r1", "r5", "vol_ratio"]]
-    return picks, feature_importance(m)
+    return picks, feature_importance(m), today
 
 
 def update_paper_log(path: str, picks: pd.DataFrame, px: pd.DataFrame, cost: float) -> pd.DataFrame:
@@ -319,7 +319,7 @@ def pct0(x, d=1):
 
 
 def plot_html(fig, first: bool) -> str:
-    return fig.to_html(full_html=False, include_plotlyjs="inline" if first else False,
+    return fig.to_html(full_html=False, include_plotlyjs=False,
                        config={"displaylogo": False, "responsive": True})
 
 
@@ -335,8 +335,9 @@ def base_layout(fig, height=360, ytitle=""):
     return fig
 
 
-def build_report(out_html, bt, summary, picks, imp, log, args, cost, demo):
+def build_report(out_html, bt, summary, picks, imp, log, args, cost, demo, today=None):
     import plotly.graph_objects as go
+    from plotly.offline import get_plotlyjs
 
     m, rnd, allst = summary["model"], summary["random"], summary["all_stocks"]
     start_cash = 100.0
@@ -374,6 +375,43 @@ def build_report(out_html, bt, summary, picks, imp, log, args, cost, demo):
     base_layout(f3, 340, "")
     f3.update_layout(hovermode="closest", xaxis_title="Share of model splits (%)", bargap=0.35)
 
+    # Chart 4: stocks down more than 20% over the past 5 trading days, worst at the top.
+    drop_threshold = -0.20
+    drops = pd.DataFrame()
+    if today is not None:
+        drops = today[today["r5"] <= drop_threshold].sort_values("r5", ascending=False)
+    pick_set = set(picks["ticker"])
+    if len(drops):
+        f4 = go.Figure()
+        for is_pick, name, color in [(False, "Not picked", "#257de0"), (True, "Model pick", "#f47230")]:
+            d = drops[drops["ticker"].isin(pick_set) == is_pick]
+            if not len(d):
+                continue
+            f4.add_trace(go.Bar(
+                x=d["r5"] * 100, y=d["ticker"], orientation="h", name=name,
+                marker=dict(color=color, line=dict(color="#ffffff", width=2)),
+                customdata=np.c_[d["r1"] * 100, d["prob"] * 100, d["close"]],
+                text=[f"{v * 100:.1f}%" for v in d["r5"]], textposition="outside",
+                textfont=dict(color="#191919", size=12), cliponaxis=False,
+                hovertemplate="<b>%{y}</b><br>5-day: %{x:.1f}%<br>1-day: %{customdata[0]:.1f}%"
+                              "<br>P(top 10%% tomorrow): %{customdata[1]:.1f}%%<br>Close: $%{customdata[2]:,.2f}"
+                              "<extra></extra>"))
+        base_layout(f4, max(220, 34 * len(drops) + 90), "")
+        f4.update_layout(hovermode="closest", barmode="overlay", bargap=0.3,
+                         xaxis_title="5-day return (%)", margin=dict(l=70, r=16),
+                         yaxis=dict(categoryorder="array", categoryarray=list(drops["ticker"])))
+        f4.update_xaxes(range=[min(drops["r5"].min() * 100 * 1.18, -25), 0])
+        drop_rows = "".join(
+            f"<tr><td>{html.escape(t)}{' (pick)' if t in pick_set else ''}</td><td>${c:,.2f}</td>"
+            f"<td>{pct(a)}</td><td>{pct(b)}</td><td>{pct0(p)}</td></tr>"
+            for t, c, a, b, p in zip(*(drops.sort_values("r5")[k] for k in ["ticker", "close", "r5", "r1", "prob"])))
+        drops_html = (f"<div class=\"chart\">{plot_html(f4, False)}</div>"
+                      f"<table><tr><th>Ticker</th><th>Last close</th><th>5-day</th><th>1-day</th>"
+                      f"<th>P(top 10%)</th></tr>{drop_rows}</table>")
+    else:
+        drops_html = "<p>No stock in the universe fell more than 20% over the past 5 trading days.</p>"
+    n_drops = len(drops)
+
     beat = m["total_return"] > rnd["total_return"]
     verdict = ("The model's picks beat random picks in this backtest" if beat
                else "The model's picks did NOT beat random picks in this backtest")
@@ -409,9 +447,10 @@ def build_report(out_html, bt, summary, picks, imp, log, args, cost, demo):
     last = pd.Timestamp(picks["date"].iloc[0]).date()
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Stockbot paper-trading report - {last}</title><style>{CSS}</style></head>
+<title>ProsperMind paper-trading report - {last}</title><style>{CSS}</style>
+<script>{get_plotlyjs()}</script></head>
 <body><div class="viz-root">
-<h1>Stockbot paper-trading report</h1>
+<h1>ProsperMind paper-trading report</h1>
 <p class="sub">Signals from the close of {last} · generated {dt.datetime.now():%Y-%m-%d %H:%M} · {html.escape(data_note)}</p>
 <div class="banner"><b>Paper trading only - not financial advice.</b> {verdict}:
 {pct(m['total_return'])} for the model vs {pct(rnd['total_return'])} for random picks
@@ -429,6 +468,12 @@ The model's picks hit +10% or more on {pct0(m['days_10pct'])} of days and lost 1
 <p class="note">Probability = the model's estimate that the stock finishes the next day in the top 10% of the universe.
 A pick with 20% is twice the 10% base rate - still far more likely to miss than hit.</p>
 <table><tr><th>Ticker</th><th>Last close</th><th>P(top 10%)</th><th>1-day</th><th>5-day</th><th>Volume vs avg</th></tr>{picks_rows}</table>
+
+<h2>Stocks down more than 20% in the past 5 days</h2>
+<p class="note">{n_drops} stock{'' if n_drops == 1 else 's'} in the universe fell more than 20% over the last 5 trading days.
+Sharp drops can rebound, which is why the model often favors them, but they also signal bad news and higher risk.
+Orange bars are in today's picks.</p>
+{drops_html}
 
 <h2>What $100 would have become</h2>
 <p class="note">Walk-forward backtest: every quarter the model is retrained on past data only, then trades the next quarter it has never seen.
@@ -508,7 +553,7 @@ def main():
     bt, summary = backtest(pred, args.top_k, cost)
 
     print("Training final model on all history and ranking the latest day...")
-    picks, imp = todays_picks(df, args.top_k)
+    picks, imp, today = todays_picks(df, args.top_k)
     log_path = os.path.join(args.out, "paper_trades_demo.csv" if args.demo else "paper_trades.csv")
     log = update_paper_log(log_path, picks, px, cost)
 
@@ -516,7 +561,7 @@ def main():
     bt.to_csv(os.path.join(args.out, "backtest_daily.csv"))
     picks.to_csv(os.path.join(args.out, "todays_picks.csv"), index=False)
     out_html = os.path.join(args.out, "report_demo.html" if args.demo else "report.html")
-    build_report(out_html, bt, summary, picks, imp, log, args, cost, args.demo)
+    build_report(out_html, bt, summary, picks, imp, log, args, cost, args.demo, today)
 
     m, rnd = summary["model"], summary["random"]
     print("\n=== Backtest (out-of-sample) ===")
