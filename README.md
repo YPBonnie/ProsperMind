@@ -8,7 +8,7 @@ Predicts which stocks are most likely to finish the **next trading day in the to
 ## Setup (one time)
 
 ```bash
-pip install yfinance lightgbm scikit-learn pandas numpy plotly
+pip install yfinance lightgbm scikit-learn pandas numpy plotly torch
 ```
 
 ## Run it every trading day, after the 4pm ET close
@@ -36,6 +36,16 @@ Each run:
 | `--cost-bps` | 5 | trading cost per side, in basis points |
 | `--step` | 63 | retrain every N trading days |
 | `--demo` | off | synthetic data, no internet (tests the code only) |
+| `--no-lstm` | off | gradient boosting only (faster) |
+| `--lstm-epochs` | 3 | LSTM training passes per retrain |
+| `--lstm-window` | 750 | LSTM trains on the most recent N trading days |
+
+## Two models
+
+- **Gradient boosting (LightGBM)** scores each stock from its features on the latest day.
+- **LSTM (PyTorch)** reads the last 20 trading days of the same features for each stock.
+
+Each model gives a **confidence**: its estimated probability that the stock finishes the next day in the top 10%. The report shows both models' picks side by side, flags stocks both models agree on, and charts whether each model's confidence matches reality.
 
 ## How to read the results
 
